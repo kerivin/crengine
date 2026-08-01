@@ -263,6 +263,7 @@ class LVRendLineInfo {
 public:
     lUInt16 flags;          // 2 bytes
     lUInt16 flow;           // 2 bytes (should be enough)
+    LVArray<int> * split_positions;
     int getSplitBefore() const { return (flags>>RN_SPLIT_BEFORE)&7; }
     int getSplitAfter() const { return (flags>>RN_SPLIT_AFTER)&7; }
 /*
@@ -284,6 +285,10 @@ public:
             delete links; 
             links=NULL;
         } 
+        if ( split_positions ) {
+            delete split_positions;
+            split_positions = NULL;
+        }
     }
 
     inline int getEnd() const { return start + height; }
@@ -291,13 +296,34 @@ public:
     inline int getHeight() const { return height; }
     inline lUInt16 getFlags() const { return flags; }
 
-    LVRendLineInfo() : links(NULL), start(-1), height(0), flags(0), flow(0) { }
+    bool hasSplitPositions() const { return split_positions != NULL; }
+    LVArray<int> * getSplitPositions() const { return split_positions; }
+    void setSplitPositions( LVArray<int> * pos ) {
+        if ( split_positions && split_positions != pos )
+            delete split_positions;
+        split_positions = pos;
+    }
+    int getBestSplitY( int limit ) const {
+        if ( !split_positions || split_positions->length() == 0 )
+            return -1;
+        int last = (*split_positions)[split_positions->length() - 1];
+        if ( limit >= last )
+            return limit;
+        for ( int i = split_positions->length() - 2; i >= 0; i-- ) {
+            int p = (*split_positions)[i];
+            if ( p <= limit )
+                return p;
+        }
+        return -1;
+    }
+
+    LVRendLineInfo() : links(NULL), start(-1), height(0), flags(0), flow(0), split_positions(NULL) { }
     LVRendLineInfo( int line_start, int line_end, lUInt16 line_flags )
-    : links(NULL), start(line_start), height(line_end-line_start), flags(line_flags), flow(0)
+    : links(NULL), start(line_start), height(line_end-line_start), flags(line_flags), flow(0), split_positions(NULL)
     {
     }
     LVRendLineInfo( int line_start, int line_end, lUInt16 line_flags, int flow )
-    : links(NULL), start(line_start), height(line_end-line_start), flags(line_flags), flow(flow)
+    : links(NULL), start(line_start), height(line_end-line_start), flags(line_flags), flow(flow), split_positions(NULL)
     {
     }
     LVFootNoteList * getLinks() { return links; }

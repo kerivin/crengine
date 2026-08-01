@@ -154,6 +154,7 @@ public:
     // char halign; // not used
     char valign;
     ldomNode * elem;
+    LVArray<int> line_bottoms;
     CCRTableCell() : col(NULL), row(NULL)
     , direction(REND_DIRECTION_UNSET)
     , width(0)
@@ -187,6 +188,7 @@ public:
     LVPtrVector<CCRTableCell> cells;
     CCRTableRowGroup * rowgroup;
     LVRendPageContext * single_col_context; // we can add cells' lines instead of full rows
+    LVRendLineInfo * main_line;
     CCRTableRow() : index(0)
     , height(0)
     , baseline(0)
@@ -197,6 +199,7 @@ public:
     , elem(NULL)
     , rowgroup(NULL)
     , single_col_context(NULL)
+    , main_line(NULL)
     { }
 };
 
@@ -1802,7 +1805,7 @@ public:
                             rendflags &= ~BLOCK_RENDERING_ALLOW_NEGATIVE_COLLAPSED_MARGINS;
                         }
                         else {
-                            cell_context = new LVRendPageContext( NULL, context.getPageHeight(), 0, false );
+                            cell_context = new LVRendPageContext( NULL, context.getPageHeight() );
                         }
                         // We request renderBlockElement() to give us back the baseline
                         // of the block as expected for tables
@@ -1826,11 +1829,16 @@ public:
                             cell->adjusted_baseline = h - padding_bottom;
                         }
                         if ( !is_single_column ) {
-                            // Gather footnotes links accumulated by cell_context
-                            lString32Collection * link_ids = cell_context->getLinkIds();
-                            if (link_ids->length() > 0) {
-                                for ( int n=0; n<link_ids->length(); n++ ) {
-                                    row->links.add( link_ids->at(n) );
+                            LVPtrVector<LVRendLineInfo> * cell_lines = cell_context->getLines();
+                            if ( cell_lines ) {
+                                for ( int n=0; n<cell_lines->length(); n++ ) {
+                                    cell->line_bottoms.add( cell_lines->get(n)->getEnd() );
+                                    LVFootNoteList * links = cell_lines->get(n)->getLinks();
+                                    if ( links ) {
+                                        for ( int m=0; m<links->length(); m++ ) {
+                                            row->links.add( links->get(m)->getId() );
+                                        }
+                                    }
                                 }
                             }
                             delete cell_context;
@@ -2097,6 +2105,7 @@ public:
                 if (is_rtl)
                     line_flags |= RN_LINE_IS_RTL;
                 context.AddLine(last_y, table_y0 + table_h, line_flags);
+                row->main_line = context.getLines()->last();
                 last_y = table_y0 + table_h;
             }
             // Add links gathered from this row's cells (even if ! context.wantsLines())
@@ -2175,6 +2184,9 @@ public:
                             pad = (row_h - cell_h);
                         if ( pad == 0 ) // No need to update this cell
                             continue;
+                        for ( int b=0; b<cell->line_bottoms.length(); b++ ) {
+                            cell->line_bottoms[b] += pad;
+                        }
                         if ( cell->elem->getRendMethod() == erm_final ) {
                             if ( enhanced_rendering ) {
                                 // Just shift down the content box
@@ -2204,6 +2216,103 @@ public:
                         }
                     }
                 }
+            }
+        }
+
+        if ( context.wantsLines() && !is_single_column ) {
+            int page_height = elem->getDocument()->getPageHeight();
+            for ( i=0; i<rows.length(); i++ ) {
+                CCRTableRow * row = rows[i];
+                if ( !row->main_line || row->main_line->getHeight() <= page_height )
+                    continue;
+                int row_top_abs = table_y0 + row->y;
+                int row_bottom_abs = row_top_abs + row->height;
+                int max_cell_end = 0;
+                LVArray<int> candidates;
+                LVArray<int> cell_content_ends;
+                LVArray<LVArray<int>*> cell_line_bottoms;
+                int nb_cells = 0;
+                for ( j=0; j<row->cells.length(); j++ ) {
+                    CCRTableCell * cell = row->cells[j];
+                    if ( !cell->elem || cell->row->index != i )
+                        continue;
+                    LVArray<int> * set = new LVArray<int>();
+                    int content_end = cell->height;
+                    for ( int b=0; b<cell->line_bottoms.length(); b++ ) {
+                        int y = row_top_abs + cell->line_bottoms[b];
+                        if ( y > row_top_abs && y < row_bottom_abs ) {
+                            set->add(y);
+                            candidates.add(y);
+                        }
+                    }
+                    for ( int a=1; a<set->length(); a++ ) {
+                        int val = (*set)[a];
+                        int b = a - 1;
+                        while ( b >= 0 && (*set)[b] > val ) {
+                            (*set)[b+1] = (*set)[b];
+                            b--;
+                        }
+                        (*set)[b+1] = val;
+                    }
+                    cell_line_bottoms.add(set);
+                    if ( set->length() == 0 )
+                        content_end = row->height;
+                    cell_content_ends.add(row_top_abs + content_end);
+                    if ( cell_content_ends[nb_cells] > max_cell_end )
+                        max_cell_end = cell_content_ends[nb_cells];
+                    nb_cells++;
+                }
+                if ( candidates.length() == 0 ) {
+                    for ( int c=0; c<nb_cells; c++ )
+                        delete cell_line_bottoms[c];
+                    continue;
+                }
+                for ( int a=1; a<candidates.length(); a++ ) {
+                    int val = candidates[a];
+                    int b = a - 1;
+                    while ( b >= 0 && candidates[b] > val ) {
+                        candidates[b+1] = candidates[b];
+                        b--;
+                    }
+                    candidates[b+1] = val;
+                }
+                LVArray<int> * split_positions = new LVArray<int>();
+                for ( int b=0; b<candidates.length(); b++ ) {
+                    int y = candidates[b];
+                    bool safe = true;
+                    for ( int c=0; c<nb_cells && safe; c++ ) {
+                        if ( y <= cell_content_ends[c] ) {
+                            LVArray<int> * set = cell_line_bottoms[c];
+                            int lo = 0, hi = set->length() - 1;
+                            while ( lo <= hi ) {
+                                int mid = (lo + hi) / 2;
+                                if ( (*set)[mid] == y ) {
+                                    break;
+                                }
+                                else if ( (*set)[mid] < y ) {
+                                    lo = mid + 1;
+                                }
+                                else {
+                                    hi = mid - 1;
+                                }
+                            }
+                            if ( lo > hi )
+                                safe = false;
+                        }
+                    }
+                    if ( safe ) {
+                        if ( split_positions->length() == 0 || (*split_positions)[split_positions->length()-1] != y )
+                            split_positions->add(y);
+                    }
+                }
+                if ( split_positions->length() == 0 || (*split_positions)[split_positions->length()-1] < max_cell_end )
+                    split_positions->add(max_cell_end);
+                if ( split_positions->length() > 0 )
+                    row->main_line->setSplitPositions(split_positions);
+                else
+                    delete split_positions;
+                for ( int c=0; c<nb_cells; c++ )
+                    delete cell_line_bottoms[c];
             }
         }
 

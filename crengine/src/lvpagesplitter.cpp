@@ -1075,7 +1075,13 @@ public:
                     // So, slice it and make pages as long as it keeps not fitting
                     bool discarded = false;
                     while ( line_bottom > getCurPageMaxBottom() ) {
-                        cur_page_bottom = getCurPageMaxBottom();
+                        int cut_y = getCurPageMaxBottom();
+                        if ( line->hasSplitPositions() ) {
+                            int best = line->getBestSplitY(cut_y);
+                            if ( best > cur_page_bottom )
+                                cut_y = best;
+                        }
+                        cur_page_bottom = cut_y;
                         accountLine( line->flags & RN_LINE_IS_RTL);
                         // Don't push any delayed footnote, so get the most
                         // of space for these lines
